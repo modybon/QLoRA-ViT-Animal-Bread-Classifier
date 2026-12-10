@@ -41,7 +41,7 @@ source .venv/bin/activate
 ### 3. Install PyTorch with CUDA first, then everything else
 The order matters: installing `requirements.txt` first can pull in a CPU-only PyTorch.
 ```bash
-pip install -r requirements-cuda.txt
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 pip install -r requirements.txt
 ```
 

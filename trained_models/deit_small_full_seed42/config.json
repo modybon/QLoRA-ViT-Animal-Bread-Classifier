@@ -3,7 +3,7 @@
     "ViTForImageClassification"
   ],
   "attention_probs_dropout_prob": 0.0,
-  "dtype": "float32",
+  "dtype": "bfloat16",
   "encoder_stride": 16,
   "hidden_act": "gelu",
   "hidden_dropout_prob": 0.0,
