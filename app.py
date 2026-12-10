@@ -6,10 +6,8 @@ import base64
 import sys
 import certifi
 
-# Run from the project folder no matter where the script is launched from
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
-# Fix broken SSL_CERT_FILE path (must run before importing gradio)
 if not os.path.exists(os.environ.get("SSL_CERT_FILE", "")):
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
@@ -23,9 +21,8 @@ from peft import PeftModel
 
 from data_pipeline import get_breads_names, eval_tf
 
-# ---------------- Config ----------------
 RANDOM_STATE = 42
-DATA_ROOT = "data"          # <-- set to the same root folder data_pipeline.py uses (avoids re-downloading)
+DATA_ROOT = "data"          
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 if DEVICE != "cuda":
     sys.exit("ERROR: no NVIDIA GPU found by PyTorch. The QLoRA models use bitsandbytes 4-bit, "
@@ -41,11 +38,9 @@ ID2LABEL = {i: n for i, n in enumerate(breed_names)}
 LABEL2ID = {n: i for i, n in enumerate(breed_names)}
 pretty = lambda n: n.replace("_", " ").title()
 
-# ---------------- Trained breed list (shown in the UI) ----------------
 CATS = {"abyssinian", "bengal", "birman", "bombay", "british shorthair", "egyptian mau",
         "maine coon", "persian", "ragdoll", "russian blue", "siamese", "sphynx"}
 
-# Breeds that share a common name are listed once under that name (edit freely)
 COMMON_NAME = {
     "american pit bull terrier":  "Terrier",
     "staffordshire bull terrier": "Terrier",
@@ -81,8 +76,7 @@ bnb_config = BitsAndBytesConfig(
 )
 
 
-# ---------------- Sample image per breed (for hover) ----------------
-THUMB_DIR = "breed_thumbs"   # cache: one small JPEG per breed, built once
+THUMB_DIR = "breed_thumbs"   
 THUMB_SIZE = 320
 
 
@@ -98,7 +92,6 @@ def build_thumbnails():
     if not all(os.path.exists(p) for p in cached.values()):
         print("Creating breed thumbnails (first run only)...")
         os.makedirs(THUMB_DIR, exist_ok=True)
-        # Same Hugging Face dataset/cache as data_pipeline.py, so labels match breed_names exactly
         ds = load_dataset("timm/oxford-iiit-pet", cache_dir=DATA_ROOT, split="train")
         first_idx = {}
         for idx, label in enumerate(ds["label"]):
@@ -115,7 +108,6 @@ print("Building breed thumbnails...")
 THUMBS = build_thumbnails()
 
 
-# ---------------- Loading ----------------
 def load_full(size):
     return ViTForImageClassification.from_pretrained(PATH(size, "full")).to(DEVICE).eval()
 
@@ -128,8 +120,8 @@ def load_qlora(size):
         quantization_config=bnb_config,
         device_map={"": 0},
     )
-    model.classifier = nn.Linear(model.config.hidden_size, len(ID2LABEL)).to(model.device)  # same as training
-    model = PeftModel.from_pretrained(model, PATH(size, "qlora"))  # LoRA weights + trained head
+    model.classifier = nn.Linear(model.config.hidden_size, len(ID2LABEL)).to(model.device)  
+    model = PeftModel.from_pretrained(model, PATH(size, "qlora"))  
     return model.eval()
 
 
@@ -139,7 +131,6 @@ for size, mode in RUNS:
     MODELS[(size, mode)] = load_full(size) if mode == "full" else load_qlora(size)
     print(f"  loaded {LABEL(size, mode)}")
 
-# Warm-up: one-time CUDA setup shouldn't be counted in the first timing
 with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(DEVICE == "cuda")):
     dummy = torch.randn(1, 3, 224, 224, device=DEVICE)
     for m in MODELS.values():
@@ -150,7 +141,6 @@ if DEVICE == "cuda":
 print("Warm-up done.")
 
 
-# ---------------- Rendering ----------------
 def render_card(title, top_probs, top_ids):
     rows = []
     for p, i in zip(top_probs, top_ids):
@@ -193,7 +183,6 @@ CSS = """
 """
 
 
-# ---------------- Inference ----------------
 @torch.no_grad()
 def classify(image, n_repeats=10):
     if image is None:
@@ -227,7 +216,6 @@ def classify(image, n_repeats=10):
     return cards + [table]
 
 
-# ---------------- UI ----------------
 with gr.Blocks(title="Pet Breed Classifier: Full vs QLoRA", css=CSS) as demo:
     gr.Markdown(
         "# 🐱🐶 Pet Breed Classifier — Full fine-tuning vs QLoRA\n"
