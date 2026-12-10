@@ -1,20 +1,23 @@
-"""
-Gradio demo: upload a cat/dog photo -> top-5 breeds from all 4 models side by side.
-Hover over a breed name to see a sample training image of that breed.
-Run from the project folder (same place as data_pipeline.py and trained_models/):
-    python app.py
-"""
 import os
-import io
 import glob
 import time
 import base64
+
+import sys
+import certifi
+
+# Run from the project folder no matter where the script is launched from
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
+# Fix broken SSL_CERT_FILE path (must run before importing gradio)
+if not os.path.exists(os.environ.get("SSL_CERT_FILE", "")):
+    os.environ["SSL_CERT_FILE"] = certifi.where()
 
 import torch
 import torch.nn as nn
 import gradio as gr
 from PIL import Image
-from torchvision.datasets import OxfordIIITPet
+from datasets import load_dataset
 from transformers import ViTForImageClassification, BitsAndBytesConfig
 from peft import PeftModel
 
@@ -24,6 +27,9 @@ from data_pipeline import get_breads_names, eval_tf
 RANDOM_STATE = 42
 DATA_ROOT = "data"          # <-- set to the same root folder data_pipeline.py uses (avoids re-downloading)
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+if DEVICE != "cuda":
+    sys.exit("ERROR: no NVIDIA GPU found by PyTorch. The QLoRA models use bitsandbytes 4-bit, "
+             "which needs a CUDA GPU. See README.md -> Troubleshooting.")
 MODEL_NAMES = {"small": "facebook/deit-small-patch16-224",
                "base":  "facebook/deit-base-patch16-224"}
 RUNS = [("small", "full"), ("small", "qlora"), ("base", "full"), ("base", "qlora")]
@@ -34,6 +40,37 @@ breed_names = get_breads_names()
 ID2LABEL = {i: n for i, n in enumerate(breed_names)}
 LABEL2ID = {n: i for i, n in enumerate(breed_names)}
 pretty = lambda n: n.replace("_", " ").title()
+
+# ---------------- Trained breed list (shown in the UI) ----------------
+CATS = {"abyssinian", "bengal", "birman", "bombay", "british shorthair", "egyptian mau",
+        "maine coon", "persian", "ragdoll", "russian blue", "siamese", "sphynx"}
+
+# Breeds that share a common name are listed once under that name (edit freely)
+COMMON_NAME = {
+    "american pit bull terrier":  "Terrier",
+    "staffordshire bull terrier": "Terrier",
+    "scottish terrier":           "Terrier",
+    "wheaten terrier":            "Terrier",
+    "yorkshire terrier":          "Terrier",
+    "american bulldog":           "Bulldog",
+}
+
+
+def breed_list_html():
+    cats, dogs = [], []
+    for n in breed_names:
+        name = pretty(n)
+        common = COMMON_NAME.get(name.lower(), name)
+        group = cats if name.lower() in CATS else dogs
+        if common not in group:
+            group.append(common)
+    chips = lambda names: "".join(f'<span class="chip">{b}</span>' for b in sorted(names))
+    return f"""
+    <div class="breeds-box">
+      <div class="breeds-title">🐾 Animals the models were trained on</div>
+      <div class="breeds-group"><span class="group-label">🐱 Cats</span>{chips(cats)}</div>
+      <div class="breeds-group"><span class="group-label">🐶 Dogs</span>{chips(dogs)}</div>
+    </div>"""
 
 bnb_config = BitsAndBytesConfig(
     load_in_4bit=True,
@@ -61,18 +98,15 @@ def build_thumbnails():
     if not all(os.path.exists(p) for p in cached.values()):
         print("Creating breed thumbnails (first run only)...")
         os.makedirs(THUMB_DIR, exist_ok=True)
-        ds = OxfordIIITPet(root=DATA_ROOT, split="trainval", download=False)  # never re-download
-        if [c.lower() for c in ds.classes] != [pretty(n).lower() for n in breed_names]:
-            print("WARNING: torchvision class order differs from get_breads_names(); hover images may be wrong.")
-        done = set()
-        for path, label in zip(ds._images, ds._labels):
-            if label not in done:
-                img = Image.open(path).convert("RGB")
-                img.thumbnail((THUMB_SIZE, THUMB_SIZE))
-                img.save(cached[label], format="JPEG", quality=90)
-                done.add(label)
-            if len(done) == len(breed_names):
-                break
+        # Same Hugging Face dataset/cache as data_pipeline.py, so labels match breed_names exactly
+        ds = load_dataset("timm/oxford-iiit-pet", cache_dir=DATA_ROOT, split="train")
+        first_idx = {}
+        for idx, label in enumerate(ds["label"]):
+            first_idx.setdefault(label, idx)
+        for label, idx in first_idx.items():
+            img = ds[idx]["image"].convert("RGB")
+            img.thumbnail((THUMB_SIZE, THUMB_SIZE))
+            img.save(cached[label], format="JPEG", quality=90)
 
     return {i: file_to_data_uri(p) for i, p in cached.items()}
 
@@ -148,6 +182,14 @@ CSS = """
 .bar { background: #eeede8; border-radius: 4px; height: 10px; }
 .fill { background: #eb6834; border-radius: 4px; height: 10px; }
 .pct { text-align: right; font-variant-numeric: tabular-nums; }
+
+.breeds-box { background: #fff4ee; border: 2px solid #eb6834; border-radius: 12px;
+              padding: 14px 18px; margin: 4px 0 8px 0; }
+.breeds-title { font-size: 20px; font-weight: 800; color: #b9441a; margin-bottom: 10px; }
+.breeds-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.group-label { font-weight: 700; font-size: 16px; color: #0b0b0b; min-width: 80px; }
+.chip { background: white; border: 1px solid #eb6834; color: #0b0b0b; border-radius: 999px;
+        padding: 3px 11px; font-size: 14px; font-weight: 500; }
 """
 
 
@@ -192,6 +234,7 @@ with gr.Blocks(title="Pet Breed Classifier: Full vs QLoRA", css=CSS) as demo:
         "Upload a cat or dog photo. Each of the 4 models predicts its top-5 breeds "
         "out of the 37 Oxford-IIIT Pet breeds. **Hover over a breed name** to see a sample image."
     )
+    gr.HTML(breed_list_html())
     with gr.Row():
         with gr.Column(scale=1):
             image_in = gr.Image(type="pil", label="Pet photo", height=320)
@@ -210,4 +253,4 @@ with gr.Blocks(title="Pet Breed Classifier: Full vs QLoRA", css=CSS) as demo:
     image_in.change(classify, inputs=image_in, outputs=outs + [summary])
 
 if __name__ == "__main__":
-    demo.launch()
+    demo.launch(inbrowser=True)   # opens http://127.0.0.1:7860 automatically
